@@ -1,0 +1,10 @@
+period,day_type,n_headway,p50_min,p90_min,pct_bunched,n_routes
+0_hung_kings_day,weekday,1373,11.1,29.7,6.5,13
+1_baseline,weekday,25394,11.6,40.1,6.32,15
+1_baseline,weekend,13140,11.5,35.1,6.02,15
+2_parade_week,weekday,6399,11.4,33.6,7.11,14
+2_parade_week,weekend,2331,11.4,35.5,5.88,14
+3_may_day_holiday,weekday,2363,11.2,27.7,6.45,12
+3_may_day_holiday,weekend,2338,11.2,27.8,5.09,12
+4_post_holiday,weekday,5221,11.6,32.4,7.61,13
+4_post_holiday,weekend,1267,11.0,31.6,7.34,13
