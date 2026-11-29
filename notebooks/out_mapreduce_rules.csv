@@ -1,0 +1,4 @@
+rule,rdd,dataframe,silver,match
+r1_missing_fields,0,0,0,True
+r2_out_of_bbox,235207,235207,235207,True
+r3_duplicate,4656938,4656938,4656938,True
