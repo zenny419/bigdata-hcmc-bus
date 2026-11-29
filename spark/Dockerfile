@@ -1,4 +1,4 @@
-ARG BASE_TAG=latest
+ARG BASE_TAG=3.5.5_1.8.1
 FROM tabulario/spark-iceberg:${BASE_TAG}
 
 ARG SCALA=2.12
@@ -18,3 +18,5 @@ COPY requirements.txt /tmp/requirements-bus.txt
 RUN pip3 install --no-cache-dir -r /tmp/requirements-bus.txt
 
 RUN mkdir -p /home/iceberg/bus-data /home/iceberg/notebooks/bus
+
+RUN printf '\nspark.driver.memory 12g\nspark.master local[4]\nspark.sql.session.timeZone Asia/Ho_Chi_Minh\n' >> /opt/spark/conf/spark-defaults.conf
