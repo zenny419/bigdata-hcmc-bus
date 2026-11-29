@@ -1,0 +1,5 @@
+h3>=4.1,<5
+trino>=0.330
+folium>=0.17
+scikit-learn>=1.5,<1.7
+presto-python-client>=0.8
