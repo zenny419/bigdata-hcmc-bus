@@ -12,3 +12,7 @@ mapreduce_20261129_1839,mapreduce_rdd,vehicle_groupByKey,102787424,shuffle_write
 mapreduce_20261129_1839,mapreduce_rdd,vehicle_groupByKey,102787424,shuffle_write_records,5947,192.2,azure_E4as_v4_local4
 mapreduce_20261129_1839,mapreduce_dataframe,r1_r2_groupBy,103022631,r2_out_of_bbox,235207,8.2,azure_E4as_v4_local4
 mapreduce_20261129_1839,mapreduce_dataframe,r3_groupBy,102787424,r3_duplicate,4656938,63.5,azure_E4as_v4_local4
+mapreduce_20261129_1933,mapreduce,rdd_vehicle_partitionBy n=4 local[4] driver12g no_combiner,102787424,seconds,643.0,643.0,E4as_v4
+mapreduce_20261129_1933,mapreduce,rdd_vehicle_partitionBy n=4 local[4] driver12g no_combiner,102787424,shuffle_write_mb,1537.92,643.0,E4as_v4
+mapreduce_20261129_1933,mapreduce,rdd_vehicle_partitionBy n=4 local[4] driver12g no_combiner,102787424,shuffle_write_records,11780,643.0,E4as_v4
+mapreduce_20261129_1933,mapreduce,rdd_vehicle_partitionBy n=4 local[4] driver12g no_combiner,102787424,n_vehicles,525,643.0,E4as_v4
