@@ -23,7 +23,7 @@ single = routes.where("n_routes = 1").select("vehicle", F.col("routes")[0].alias
 c = spark.table("demo.bus.lsh_candidates").where((F.col("b") == B) & (F.col("r") == R)).select("id_a", "id_b")
 sa = sig.select(F.col("id").alias("id_a"), F.col("vehicle").alias("v_a"), F.col("sig").alias("s_a"))
 sb = sig.select(F.col("id").alias("id_b"), F.col("vehicle").alias("v_b"), F.col("sig").alias("s_b"))
-pairs = (c.join(sa, "id_a").join(sb, "id_b")
+pairs = (c.join(F.broadcast(sa), "id_a").join(F.broadcast(sb), "id_b")
          .where(F.col("v_a") != F.col("v_b"))
          .withColumn("j_est", F.aggregate(F.arrays_zip("s_a", "s_b"), F.lit(0),
                                           lambda acc, z: acc + F.when(z["s_a"] == z["s_b"], 1).otherwise(0)) / N_HASH)
