@@ -1,6 +1,6 @@
 import sys
 import time
-from pyspark.sql import SparkSession, functions as F, types as T
+from pyspark.sql import SparkSession, Window, functions as F, types as T
 
 TOPIC = sys.argv[1] if len(sys.argv) > 1 else "bus_gps"
 RUN = sys.argv[2] if len(sys.argv) > 2 else "run1"
@@ -17,6 +17,12 @@ THRESH = 0.25
 IDLE_S = 120
 TOL = 1e-9
 MIN_MOV = 30
+MIN_VEH = 3
+MIN_BASE_SPD = 5.0
+MIN_BASE_VEH = 1.0
+T_SLOW = 0.2
+T_CROWD = 4.0
+KEY = ["alert_type", "w_start", "h3_r8"]
 
 spark = SparkSession.builder.appName("08_stream_alerts").getOrCreate()
 spark.sparkContext.setLogLevel("WARN")
@@ -63,6 +69,30 @@ def mov_aggs(sfx):
     return [F.sum(F.when(mov & spd.isNotNull(), 1).otherwise(0)).alias("n_mov" + sfx),
             F.sum(F.when(mov, spd)).alias("s_spd" + sfx),
             F.sum(F.when(mov, spd * spd)).alias("s_spd2" + sfx)]
+
+
+def anomalies(w, sp):
+    bm = sp.table(BASE).select("day_type", "slot", "mean_msgs")
+    bc = sp.table(BASE_CELL).select("day_type", "w_hour", "h3_r8", "mean_veh_10min", "mean_spd")
+    y = (with_slot(w).withColumn("w_hour", (F.col("slot") / 12).cast("int"))
+         .withColumn("tot_msgs", F.sum("n_msgs").over(Window.partitionBy("w_start")))
+         .join(F.broadcast(bm), ["day_type", "slot"])
+         .where(F.col("tot_msgs") >= THRESH * F.col("mean_msgs"))
+         .join(F.broadcast(bc), ["day_type", "w_hour", "h3_r8"])
+         .withColumn("spd", F.when(F.col("n_mov") > 0, F.col("s_spd") / F.col("n_mov")))
+         .withColumn("veh_ratio", F.col("n_veh_approx") / F.col("mean_veh_10min"))
+         .withColumn("spd_ratio", F.col("spd") / F.col("mean_spd")))
+    slow = (y.where((F.col("n_mov") >= MIN_MOV) & (F.col("n_veh_approx") >= MIN_VEH)
+                    & (F.col("mean_spd") >= MIN_BASE_SPD) & (F.col("spd_ratio") < T_SLOW))
+            .select(F.lit("anomaly_slow").alias("alert_type"), "w_start", "w_end", "h3_r8",
+                    F.col("spd").alias("value"), F.col("mean_spd").alias("baseline"),
+                    F.col("spd_ratio").alias("ratio"), "max_produce_ts"))
+    crowd = (y.where((F.col("mean_veh_10min") >= MIN_BASE_VEH) & (F.col("veh_ratio") > T_CROWD))
+             .select(F.lit("anomaly_crowd").alias("alert_type"), "w_start", "w_end", "h3_r8",
+                     F.col("n_veh_approx").cast("double").alias("value"),
+                     F.col("mean_veh_10min").alias("baseline"),
+                     F.col("veh_ratio").alias("ratio"), "max_produce_ts"))
+    return slow.unionByName(crowd)
 
 
 t0 = time.time()
@@ -124,8 +154,17 @@ def write_cell(df, batch_id):
                    F.lit(batch_id).cast("long").alias("batch_id"),
                    F.current_timestamp().alias("emit_ts"))
          .persist())
-    if not w.isEmpty():
-        w.writeTo(CELL).append()
+    if w.isEmpty():
+        w.unpersist()
+        return
+    w.writeTo(CELL).append()
+    a = (anomalies(w, df.sparkSession)
+         .select(F.lit(RUN).alias("run_id"), "alert_type", "w_start", "w_end", "h3_r8",
+                 "value", "baseline", "ratio", "max_produce_ts",
+                 F.lit(batch_id).cast("long").alias("batch_id"),
+                 F.current_timestamp().alias("emit_ts")))
+    if not a.isEmpty():
+        a.writeTo(ALERTS).append()
     w.unpersist()
 
 
@@ -254,7 +293,7 @@ ctruth = (kb.where(F.col("h3_r8").isNotNull())
                   "n_mov_true", "s_spd_true", "s_spd2_true"))
 
 sc = (spark.table(CELL).where(F.col("run_id") == RUN)
-      .select("w_start", "h3_r8", "n_veh_approx", "n_msgs", "n_mov", "s_spd", "s_spd2")
+      .select("w_start", "w_end", "h3_r8", "n_veh_approx", "n_msgs", "n_mov", "s_spd", "s_spd2", "max_produce_ts")
       .persist())
 c_rows = sc.count()
 c_keys = sc.select("w_start", "h3_r8").distinct().count()
@@ -321,7 +360,33 @@ cell_ok = (c_rows > 0 and c_rows == c_keys and c_missing == 0 and c_rows == c_ex
            and c_bad_msgs == 0 and c_bad_mov == 0 and c_rel_spd < TOL and c_rel_spd2 < TOL
            and c_win == len(out))
 
-ok = city_ok and cell_ok
+an = (spark.table(ALERTS)
+      .where((F.col("run_id") == RUN) & F.col("alert_type").startswith("anomaly"))
+      .select("alert_type", "w_start", "h3_r8", "value", "baseline", "ratio")
+      .persist())
+n_an = an.count()
+n_an_keys = an.select(*KEY).distinct().count()
+exp_an = anomalies(sc, spark).select(*KEY).persist()
+n_exp_an = exp_an.count()
+a_missing = exp_an.join(an.select(*KEY), KEY, "left_anti").count()
+a_extra = an.select(*KEY).join(exp_an, KEY, "left_anti").count()
+by_type = {r["alert_type"]: r["count"] for r in an.groupBy("alert_type").count().collect()}
+sup = (with_slot(sc).groupBy("w_start", "day_type", "slot").agg(F.sum("n_msgs").alias("tot_msgs"))
+       .join(F.broadcast(spark.table(BASE).select("day_type", "slot", "mean_msgs")), ["day_type", "slot"])
+       .where(F.col("tot_msgs") < THRESH * F.col("mean_msgs")).count())
+
+for r in (an.withColumn("ws", F.date_format("w_start", "yyyy-MM-dd'T'HH:mm"))
+          .orderBy(F.when(F.col("alert_type") == "anomaly_slow", F.col("ratio")).otherwise(1.0 / F.col("ratio")))
+          .limit(10).collect()):
+    print("RESULT_AN_TOP type=%s start=%s h3=%s value=%.1f baseline=%.2f ratio=%.2f"
+          % (r["alert_type"], r["ws"], r["h3_r8"], r["value"], r["baseline"], r["ratio"]))
+
+print("RESULT_AN n=%d slow=%d crowd=%d expected=%d dup=%d missing=%d extra=%d suppressed_windows=%d"
+      % (n_an, by_type.get("anomaly_slow", 0), by_type.get("anomaly_crowd", 0), n_exp_an,
+         n_an - n_an_keys, a_missing, a_extra, sup))
+an_ok = n_an == n_an_keys and a_missing == 0 and a_extra == 0
+
+ok = city_ok and cell_ok and an_ok
 print("ALL OK" if ok else "CHECK FAILED")
 spark.stop()
 sys.exit(0 if ok else 1)
