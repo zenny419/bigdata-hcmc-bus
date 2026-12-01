@@ -3,3 +3,4 @@ trino>=0.330
 folium>=0.17
 scikit-learn>=1.5,<1.7
 presto-python-client>=0.8
+kafka-python>=2.0.3
