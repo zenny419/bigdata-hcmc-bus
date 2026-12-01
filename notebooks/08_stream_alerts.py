@@ -8,11 +8,15 @@ MODE = sys.argv[3] if len(sys.argv) > 3 else "once"
 BOOT = "kafka:19092"
 CKPT = "/home/iceberg/bus-data/checkpoints/" + RUN
 CITY = "demo.bus.stream_city_10min"
+CELL = "demo.bus.stream_cell_10min"
 ALERTS = "demo.bus.stream_alerts"
 BASE = "demo.bus.baseline_city_10min"
+BASE_CELL = "demo.bus.baseline_cell_hour"
 HOLIDAYS = ["2025-04-07", "2025-04-30", "2025-05-01"]
 THRESH = 0.25
 IDLE_S = 120
+TOL = 1e-9
+MIN_MOV = 30
 
 spark = SparkSession.builder.appName("08_stream_alerts").getOrCreate()
 spark.sparkContext.setLogLevel("WARN")
@@ -35,6 +39,9 @@ spark.sql("CREATE TABLE IF NOT EXISTS %s (run_id string, w_start timestamp, w_en
 spark.sql("CREATE TABLE IF NOT EXISTS %s (run_id string, alert_type string, w_start timestamp, "
           "w_end timestamp, h3_r8 string, value double, baseline double, ratio double, "
           "max_produce_ts bigint, batch_id bigint, emit_ts timestamp) USING iceberg" % ALERTS)
+spark.sql("CREATE TABLE IF NOT EXISTS %s (run_id string, w_start timestamp, w_end timestamp, h3_r8 string, "
+          "n_veh_approx bigint, n_msgs bigint, n_mov bigint, s_spd double, s_spd2 double, "
+          "max_produce_ts bigint, batch_id bigint, emit_ts timestamp) USING iceberg" % CELL)
 
 
 def parse(df):
@@ -48,6 +55,14 @@ def with_slot(df):
                                              | F.date_format("w_start", "yyyy-MM-dd").isin(HOLIDAYS), "weekend")
                           .otherwise("weekday"))
             .withColumn("slot", ((F.hour("w_start") * 60 + F.minute("w_start")) / 5).cast("int")))
+
+
+def mov_aggs(sfx):
+    mov = F.col("is_stationary") == F.lit(False)
+    spd = F.col("calc_speed_kmh")
+    return [F.sum(F.when(mov & spd.isNotNull(), 1).otherwise(0)).alias("n_mov" + sfx),
+            F.sum(F.when(mov, spd)).alias("s_spd" + sfx),
+            F.sum(F.when(mov, spd * spd)).alias("s_spd2" + sfx)]
 
 
 t0 = time.time()
@@ -65,6 +80,13 @@ city = (msg.groupBy(F.window("event_ts", "10 minutes", "5 minutes"))
         .agg(F.approx_count_distinct("vehicle").alias("n_veh_approx"),
              F.size(F.collect_set("vehicle")).alias("n_veh_exact"),
              F.count("*").alias("n_msgs"),
+             F.max("produce_ts").alias("max_produce_ts")))
+
+cell = (msg.where(F.col("h3_r8").isNotNull())
+        .groupBy(F.window("event_ts", "10 minutes", "5 minutes"), "h3_r8")
+        .agg(F.approx_count_distinct("vehicle").alias("n_veh_approx"),
+             F.count("*").alias("n_msgs"),
+             *mov_aggs(""),
              F.max("produce_ts").alias("max_produce_ts")))
 
 
@@ -94,34 +116,57 @@ def write_city(df, batch_id):
     w.unpersist()
 
 
-wr = (city.writeStream.outputMode("append")
-      .foreachBatch(write_city)
-      .option("checkpointLocation", CKPT + "/city"))
+def write_cell(df, batch_id):
+    w = (df.select(F.lit(RUN).alias("run_id"),
+                   F.col("window.start").alias("w_start"),
+                   F.col("window.end").alias("w_end"),
+                   "h3_r8", "n_veh_approx", "n_msgs", "n_mov", "s_spd", "s_spd2", "max_produce_ts",
+                   F.lit(batch_id).cast("long").alias("batch_id"),
+                   F.current_timestamp().alias("emit_ts"))
+         .persist())
+    if not w.isEmpty():
+        w.writeTo(CELL).append()
+    w.unpersist()
+
+
+def start(agg, fn, name):
+    wr = (agg.writeStream.outputMode("append").queryName(name)
+          .foreachBatch(fn)
+          .option("checkpointLocation", CKPT + "/" + name))
+    if MODE == "live":
+        return wr.trigger(processingTime="5 seconds").start()
+    return wr.trigger(availableNow=True).start()
+
+
+qs = [start(city, write_city, "city"), start(cell, write_cell, "cell")]
 
 if MODE == "live":
-    q = wr.trigger(processingTime="5 seconds").start()
     seen = False
     last = time.time()
-    prev = None
-    while q.isActive:
+    prev = {}
+    while any(q.isActive for q in qs):
         time.sleep(5)
-        p = q.lastProgress
-        if p and p["timestamp"] != prev:
-            prev = p["timestamp"]
-            if p["numInputRows"] > 0:
-                seen = True
-                last = time.time()
+        for q in qs:
+            p = q.lastProgress
+            if p and p["timestamp"] != prev.get(q.name):
+                prev[q.name] = p["timestamp"]
+                if p["numInputRows"] > 0:
+                    seen = True
+                    last = time.time()
         if seen and time.time() - last > IDLE_S:
-            q.stop()
+            for q in qs:
+                q.stop()
+else:
+    for q in qs:
+        q.awaitTermination()
+for q in qs:
     if q.exception() is not None:
         raise q.exception()
-else:
-    q = wr.trigger(availableNow=True).start()
-    q.awaitTermination()
 t1 = time.time()
 
 spark.sql("REFRESH TABLE %s" % CITY)
 spark.sql("REFRESH TABLE %s" % ALERTS)
+spark.sql("REFRESH TABLE %s" % CELL)
 
 kb = (parse(spark.read.format("kafka")
             .option("kafka.bootstrap.servers", BOOT)
@@ -129,7 +174,7 @@ kb = (parse(spark.read.format("kafka")
             .option("startingOffsets", "earliest")
             .option("endingOffsets", "latest")
             .load())
-      .select("vehicle", "t", "event_ts", "produce_ts")
+      .select("vehicle", "t", "event_ts", "produce_ts", "h3_r8", "calc_speed_kmh", "is_stationary")
       .persist())
 
 truth = (kb.groupBy(F.window("event_ts", "10 minutes", "5 minutes").alias("w"))
@@ -197,8 +242,86 @@ dup_alerts = len(al) - len(got)
 print("RESULT topic=%s run=%s mode=%s seconds_stream=%.1f speed_est=%.1f n_windows_emitted=%d n_windows_in_topic=%d n_batches_with_output=%d max_err_approx=%.4f bad_exact=%d bad_msgs=%d n_alerts=%d dup_alerts=%d n_episodes=%d bad_alert=%d"
       % (TOPIC, RUN, MODE, t1 - t0, speed, len(out), n_truth, n_batches, max_err, bad_exact, bad_msgs,
          len(al), dup_alerts, len(eps), bad_alert))
-ok = (len(out) >= 1 and bad_exact == 0 and bad_msgs == 0 and max_err < 0.10
-      and bad_alert == 0 and dup_alerts == 0)
+city_ok = (len(out) >= 1 and bad_exact == 0 and bad_msgs == 0 and max_err < 0.10
+           and bad_alert == 0 and dup_alerts == 0)
+
+ctruth = (kb.where(F.col("h3_r8").isNotNull())
+          .groupBy(F.window("event_ts", "10 minutes", "5 minutes").alias("w"), "h3_r8")
+          .agg(F.countDistinct("vehicle").alias("veh_true"),
+               F.count("*").alias("msgs_true"),
+               *mov_aggs("_true"))
+          .select(F.col("w.start").alias("w_start"), "h3_r8", "veh_true", "msgs_true",
+                  "n_mov_true", "s_spd_true", "s_spd2_true"))
+
+sc = (spark.table(CELL).where(F.col("run_id") == RUN)
+      .select("w_start", "h3_r8", "n_veh_approx", "n_msgs", "n_mov", "s_spd", "s_spd2")
+      .persist())
+c_rows = sc.count()
+c_keys = sc.select("w_start", "h3_r8").distinct().count()
+ew = sc.select("w_start").distinct()
+c_win = ew.count()
+c_expected = ctruth.join(ew, "w_start").count()
+
+
+def rel(a, b):
+    x = F.coalesce(F.col(a), F.lit(0.0))
+    y = F.coalesce(F.col(b), F.lit(0.0))
+    return F.abs(x - y) / F.greatest(F.abs(y), F.lit(1.0))
+
+
+cm = (sc.join(ctruth, ["w_start", "h3_r8"], "left")
+      .agg(F.sum(F.when(F.col("msgs_true").isNull(), 1).otherwise(0)).alias("missing"),
+           F.sum(F.when(F.col("n_msgs") != F.col("msgs_true"), 1).otherwise(0)).alias("bad_msgs"),
+           F.sum(F.when(F.col("n_mov") != F.col("n_mov_true"), 1).otherwise(0)).alias("bad_mov"),
+           F.max(rel("s_spd", "s_spd_true")).alias("max_rel_spd"),
+           F.max(rel("s_spd2", "s_spd2_true")).alias("max_rel_spd2"),
+           F.sum(F.when(F.col("n_veh_approx") != F.col("veh_true"), 1).otherwise(0)).alias("veh_diff_rows"),
+           F.max(F.abs(F.col("n_veh_approx") - F.col("veh_true"))).alias("veh_max_abs_diff"))
+      .first())
+c_missing = cm["missing"] or 0
+c_bad_msgs = cm["bad_msgs"] or 0
+c_bad_mov = cm["bad_mov"] or 0
+c_rel_spd = cm["max_rel_spd"] or 0.0
+c_rel_spd2 = cm["max_rel_spd2"] or 0.0
+
+bc = spark.table(BASE_CELL).select("day_type", "w_hour", "h3_r8", "mean_veh_10min", "mean_spd")
+sb = (with_slot(sc).withColumn("w_hour", (F.col("slot") / 12).cast("int"))
+      .join(F.broadcast(bc), ["day_type", "w_hour", "h3_r8"], "left")
+      .withColumn("spd", F.when(F.col("n_mov") > 0, F.col("s_spd") / F.col("n_mov")))
+      .withColumn("veh_ratio", F.col("n_veh_approx") / F.col("mean_veh_10min"))
+      .withColumn("spd_ratio", F.col("spd") / F.col("mean_spd"))
+      .withColumn("ws", F.date_format("w_start", "yyyy-MM-dd'T'HH:mm"))
+      .persist())
+qb = sb.agg(F.sum(F.when(F.col("mean_veh_10min").isNull(), 1).otherwise(0)).alias("no_base"),
+            F.percentile_approx("veh_ratio", [0.05, 0.5, 0.95]).alias("vq"),
+            F.percentile_approx(F.when(F.col("n_mov") >= MIN_MOV, F.col("spd_ratio")),
+                                [0.05, 0.5, 0.95]).alias("sq")).first()
+
+
+def fmt(q):
+    return "/".join("%.2f" % x for x in q) if q else "na"
+
+
+for r in sb.where(F.col("mean_veh_10min").isNull()).orderBy(F.desc("n_msgs")).limit(5).collect():
+    print("RESULT_CELL_NEW start=%s h3=%s veh=%d msgs=%d mov=%d spd=%s"
+          % (r["ws"], r["h3_r8"], r["n_veh_approx"], r["n_msgs"], r["n_mov"],
+             "%.1f" % r["spd"] if r["spd"] is not None else "na"))
+
+for r in (sb.where((F.col("n_mov") >= MIN_MOV) & F.col("spd_ratio").isNotNull())
+          .orderBy("spd_ratio").limit(5).collect()):
+    print("RESULT_CELL_SLOW start=%s h3=%s veh=%d mov=%d spd=%.1f base_spd=%.1f spd_ratio=%.2f veh_ratio=%.2f"
+          % (r["ws"], r["h3_r8"], r["n_veh_approx"], r["n_mov"], r["spd"], r["mean_spd"],
+             r["spd_ratio"], r["veh_ratio"]))
+
+print("RESULT_CELL rows=%d expected_rows=%d dup_keys=%d missing=%d windows=%d city_windows=%d bad_msgs=%d bad_mov=%d max_rel_spd=%.2e max_rel_spd2=%.2e veh_diff_rows=%d veh_max_abs_diff=%d no_base=%d veh_ratio_p5_50_95=%s spd_ratio_p5_50_95=%s"
+      % (c_rows, c_expected, c_rows - c_keys, c_missing, c_win, len(out), c_bad_msgs, c_bad_mov,
+         c_rel_spd, c_rel_spd2, cm["veh_diff_rows"] or 0, cm["veh_max_abs_diff"] or 0,
+         qb["no_base"] or 0, fmt(qb["vq"]), fmt(qb["sq"])))
+cell_ok = (c_rows > 0 and c_rows == c_keys and c_missing == 0 and c_rows == c_expected
+           and c_bad_msgs == 0 and c_bad_mov == 0 and c_rel_spd < TOL and c_rel_spd2 < TOL
+           and c_win == len(out))
+
+ok = city_ok and cell_ok
 print("ALL OK" if ok else "CHECK FAILED")
 spark.stop()
 sys.exit(0 if ok else 1)
