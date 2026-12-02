@@ -1,3 +1,5 @@
+import threading
+import os
 import sys
 import time
 from pyspark.sql import SparkSession, Window, functions as F, types as T
@@ -131,7 +133,7 @@ def write_city(df, batch_id):
     if w.count() == 0:
         w.unpersist()
         return
-    w.writeTo(CITY).append()
+    locked_append(w, CITY)
     b = (df.sparkSession.table(BASE)
          .select("day_type", "slot", F.col("med_veh").cast("double").alias("baseline")))
     a = (with_slot(w).join(F.broadcast(b), ["day_type", "slot"])
@@ -142,7 +144,7 @@ def write_city(df, batch_id):
                  F.lit(None).cast("string").alias("h3_r8"), "value", "baseline", "ratio",
                  "max_produce_ts", "batch_id", "emit_ts"))
     if not a.isEmpty():
-        a.writeTo(ALERTS).append()
+        locked_append(a, ALERTS)
     w.unpersist()
 
 
@@ -157,20 +159,58 @@ def write_cell(df, batch_id):
     if w.isEmpty():
         w.unpersist()
         return
-    w.writeTo(CELL).append()
+    locked_append(w, CELL)
     a = (anomalies(w, df.sparkSession)
          .select(F.lit(RUN).alias("run_id"), "alert_type", "w_start", "w_end", "h3_r8",
                  "value", "baseline", "ratio", "max_produce_ts",
                  F.lit(batch_id).cast("long").alias("batch_id"),
                  F.current_timestamp().alias("emit_ts")))
     if not a.isEmpty():
-        a.writeTo(ALERTS).append()
+        locked_append(a, ALERTS)
     w.unpersist()
+
+
+CRASH_AFTER = int(os.environ.get("CRASH_AFTER", "-1"))
+NO_DEDUP = os.environ.get("NO_DEDUP", "0") == "1"
+OWN = {"city": (CITY, "alert_type = 'signal_loss'"),
+       "cell": (CELL, "alert_type LIKE 'anomaly%'")}
+GUARD_FIRST = {"city": True, "cell": True}
+WRITE_LOCK = threading.Lock()
+
+
+def locked_append(d, t):
+    with WRITE_LOCK:
+        d.writeTo(t).append()
+
+
+def guard(fn, name):
+    def run(df, batch_id):
+        if GUARD_FIRST[name] and not NO_DEDUP:
+            tbl, cond = OWN[name]
+            s = df.sparkSession
+            key = "run_id = '%s' AND batch_id = %d" % (RUN, batch_id)
+            s.sql("REFRESH TABLE %s" % tbl)
+            s.sql("REFRESH TABLE %s" % ALERTS)
+            n1 = s.table(tbl).where(key).count()
+            n2 = s.table(ALERTS).where(key + " AND " + cond).count()
+            with WRITE_LOCK:
+                if n1 > 0:
+                    s.sql("DELETE FROM %s WHERE %s" % (tbl, key))
+                if n2 > 0:
+                    s.sql("DELETE FROM %s WHERE %s AND %s" % (ALERTS, key, cond))
+            print("RESTART_DEDUP query=%s batch=%d deleted_rows=%d deleted_alerts=%d"
+                  % (name, batch_id, n1, n2), flush=True)
+        GUARD_FIRST[name] = False
+        fn(df, batch_id)
+        if name == "city" and batch_id == CRASH_AFTER:
+            print("CRASH_INJECTED query=city batch=%d" % batch_id, flush=True)
+            os._exit(1)
+    return run
 
 
 def start(agg, fn, name):
     wr = (agg.writeStream.outputMode("append").queryName(name)
-          .foreachBatch(fn)
+          .foreachBatch(guard(fn, name))
           .option("checkpointLocation", CKPT + "/" + name))
     if MODE == "live":
         return wr.trigger(processingTime="5 seconds").start()
