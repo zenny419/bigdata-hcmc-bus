@@ -103,7 +103,7 @@ raw = (spark.readStream.format("kafka")
        .option("kafka.bootstrap.servers", BOOT)
        .option("subscribe", TOPIC)
        .option("startingOffsets", "earliest")
-       .option("maxOffsetsPerTrigger", 20000)
+       .option("maxOffsetsPerTrigger", int(os.environ.get("MAX_OFFSETS", "20000")))
        .load())
 
 msg = parse(raw).withWatermark("event_ts", "15 minutes")
@@ -213,7 +213,7 @@ def start(agg, fn, name):
           .foreachBatch(guard(fn, name))
           .option("checkpointLocation", CKPT + "/" + name))
     if MODE == "live":
-        return wr.trigger(processingTime="5 seconds").start()
+        return wr.trigger(processingTime="%d milliseconds" % int(float(os.environ.get("TRIGGER_S", "5")) * 1000)).start()
     return wr.trigger(availableNow=True).start()
 
 
