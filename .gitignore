@@ -14,3 +14,5 @@ _old_vietnamese_outputs/
 checkpoints/
 warehouse/
 data/replay/
+dashboard/data/
+dashboard/dashboard.html

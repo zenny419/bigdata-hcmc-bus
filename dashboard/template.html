@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HCMC Bus Dispatch · Network operations</title>
+<style>
+:root{--bg:#0B1220;--card:#111A2E;--line:#24324D;--tx:#E6EDF7;--tx2:#9FB0C8;--blue:#38BDF8;--green:#34D399;--amber:#FBBF24;--red:#F87171;--redbg:#B91C1C;--dim:#5B6B85}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--tx);font:13px/1.35 "Segoe UI",Inter,system-ui,-apple-system,sans-serif}
+body{display:flex;flex-direction:column;overflow:hidden}
+.num{font-variant-numeric:tabular-nums}
+header{display:flex;align-items:center;gap:14px;padding:8px 14px;border-bottom:1px solid var(--line);background:#0D1526;flex:none}
+header h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.2px}
+header h1 span{color:var(--tx2);font-weight:400}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:700;letter-spacing:.6px;border:1px solid var(--line);white-space:nowrap}
+.chip.live{color:#fff;background:#7F1D1D;border-color:#B91C1C}
+.chip.live i{width:7px;height:7px;border-radius:50%;background:#F87171;display:inline-block}
+.chip.live.on i{animation:pulse 1.2s infinite}
+.chip.paused{background:#1F2937;border-color:#374151;color:var(--tx2)}
+.chip.crit{color:#fff;background:var(--redbg);border-color:var(--red)}
+.chip.warn{color:#1a1200;background:var(--amber);border-color:var(--amber)}
+.chip.ok{color:#04210f;background:var(--green);border-color:var(--green)}
+.chip.stale{color:var(--amber);border-color:var(--amber);border-style:dashed}
+@keyframes pulse{50%{opacity:.25}}
+.clock{font-size:20px;font-weight:600}
+.clock small{font-size:12px;color:var(--tx2);font-weight:400;margin-right:6px}
+.sp{flex:1}
+.ctl{display:flex;align-items:center;gap:6px}
+.ctl button,.seg button,.act button{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:4px 9px;font:inherit;cursor:pointer}
+.ctl button:hover,.seg button:hover,.act button:hover{border-color:var(--blue)}
+.ctl input[type=range]{width:170px;accent-color:var(--blue)}
+.ctl select{background:var(--card);color:var(--tx);border:1px solid var(--line);border-radius:6px;padding:3px}
+main{flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:10px;padding:10px;min-height:0}
+body.single main{grid-template-columns:1fr;grid-template-rows:1fr}
+body.single section{display:none}
+body.single section.show{display:flex}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+section>h2{margin:0;padding:8px 12px;font-size:13px;font-weight:600;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line)}
+section>h2 b{color:var(--blue);font-weight:700}
+section>h2 em{font-style:normal;color:var(--tx2);font-weight:400}
+.body{flex:1;min-height:0;padding:10px;display:flex;gap:10px}
+.col{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.card{background:#0E1628;border:1px solid var(--line);border-radius:8px;padding:7px 9px;min-width:0}
+.card .k{font-size:10.5px;color:var(--tx2);text-transform:uppercase;letter-spacing:.5px}
+.card .v{font-size:22px;font-weight:700;line-height:1.15}
+.card .s{font-size:11px;color:var(--tx2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.c-red{color:var(--red)}.c-amber{color:var(--amber)}.c-green{color:var(--green)}.c-blue{color:var(--blue)}.c-dim{color:var(--tx2)}
+.card.crit{border-color:var(--red);background:#2A1220}
+.mapwrap{position:relative;flex:1;min-height:0;border:1px solid var(--line);border-radius:8px;background:#0A1020;overflow:hidden}
+.mapwrap svg{width:100%;height:100%;display:block}
+.maptag{position:absolute;left:8px;top:8px;display:flex;gap:6px;flex-wrap:wrap}
+.legend{position:absolute;left:8px;bottom:8px;background:#0B1220E0;border:1px solid var(--line);border-radius:6px;padding:5px 8px;font-size:11px;color:var(--tx2);display:flex;gap:10px;flex-wrap:wrap}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.seg{position:absolute;right:8px;top:8px;display:flex;gap:4px}
+.seg button.on{border-color:var(--blue);color:var(--blue)}
+.rail{height:86px;flex:none;border:1px solid var(--line);border-radius:8px;background:#0A1020}
+.rail svg,.chart svg{width:100%;height:100%;display:block}
+.chart{flex:1;min-height:0;border:1px solid var(--line);border-radius:8px;background:#0A1020}
+.inc{border:1px solid var(--line);border-left:4px solid var(--dim);border-radius:6px;padding:6px 9px;background:#0E1628}
+.inc.crit{border-left-color:var(--red);background:#22101C}
+.inc.warn{border-left-color:var(--amber)}
+.inc.info{border-left-color:var(--blue)}
+.inc .t{display:flex;gap:8px;align-items:center;font-weight:600}
+.inc .t .chip{font-size:10px;padding:1px 7px}
+.inc .d{color:var(--tx2);font-size:11.5px;margin-top:2px}
+.list{display:flex;flex-direction:column;gap:6px;overflow:auto;min-height:0}
+table{border-collapse:collapse;width:100%;font-size:11.5px}
+th,td{padding:3px 6px;border-bottom:1px solid #1B2740;text-align:left;white-space:nowrap}
+th{color:var(--tx2);font-weight:500;font-size:10.5px;text-transform:uppercase;letter-spacing:.4px}
+td.r,th.r{text-align:right}
+.tm{flex:1;min-height:0;border:1px solid var(--line);border-radius:8px;background:#0A1020}
+.tm svg{width:100%;height:100%;display:block}
+.q{display:flex;align-items:center;gap:8px;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:#0E1628;cursor:pointer}
+.q:hover{border-color:var(--blue)}
+.q.sel{border-color:var(--blue);background:#0F2340}
+.q .rk{width:20px;color:var(--tx2);font-size:11px}
+.q .nm{font-weight:700;width:58px}
+.q .bar{flex:1;height:8px;background:#1B2740;border-radius:4px;overflow:hidden}
+.q .bar i{display:block;height:100%}
+.q .st{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid var(--line);color:var(--tx2)}
+.q .st.new{color:#fff;background:var(--redbg);border-color:var(--red)}
+.q .st.ack{color:var(--green);border-color:var(--green)}
+.act{display:flex;gap:6px;flex-wrap:wrap}
+.act button.prim{background:#0F2B45;border-color:var(--blue)}
+.note{font-size:11px;color:var(--tx2)}
+.blank{border:1px dashed var(--line);border-radius:6px;padding:8px;color:var(--dim);font-size:11.5px}
+footer{flex:none;display:flex;gap:16px;align-items:center;padding:6px 14px;border-top:1px solid var(--line);background:#0D1526;color:var(--tx2);font-size:11.5px;white-space:nowrap;overflow:hidden}
+footer b{color:var(--tx);font-weight:600}
+footer .pipe{display:flex;gap:6px;align-items:center}
+footer .pipe span{border:1px solid var(--line);border-radius:4px;padding:1px 6px;color:var(--tx)}
+h3{margin:0;font-size:11px;color:var(--tx2);text-transform:uppercase;letter-spacing:.5px;font-weight:600}
+</style>
+</head>
+<body>
+<header>
+  <h1>HCMC Bus Dispatch <span>· Network operations</span></h1>
+  <span id="live" class="chip live"><i></i>LIVE</span>
+  <div class="clock num"><small id="date">Wed 30 Apr 2025</small><span id="clock">--:--</span></div>
+  <div id="chips" style="display:flex;gap:6px"></div>
+  <div class="sp"></div>
+  <div class="ctl">
+    <button id="back" title="-5 min">−5</button>
+    <button id="play" title="Play / pause (space)">❚❚</button>
+    <button id="fwd" title="+5 min">+5</button>
+    <select id="speed"><option value="1">1 min/s</option><option value="5">5 min/s</option></select>
+    <input id="seek" type="range" min="420" max="660" step="1">
+  </div>
+</header>
+<main>
+  <section id="s1"><h2><b>S1</b> Network now <em>· where is the network, right now?</em><span class="sp"></span><span id="s1chip"></span></h2>
+    <div class="body"><div class="col" style="flex:1">
+      <div class="cards" id="s1cards"></div>
+      <div class="mapwrap"><svg id="map" preserveAspectRatio="xMidYMid meet"></svg>
+        <div class="maptag" id="maptag"></div>
+        <div class="seg"><button data-v="city">City</button><button data-v="centre" class="on">Centre</button><button data-v="zone">Zone</button></div>
+        <div class="legend" id="legend"></div>
+      </div>
+      <div class="rail"><svg id="rail"></svg></div>
+    </div></div>
+  </section>
+  <section id="s2"><h2><b>S2</b> Routes in closure zone <em>· which routes should be here, which still are?</em></h2>
+    <div class="body">
+      <div class="col" style="flex:1.35"><h3>Buses per route in the closure core · usual → today</h3><div class="tm"><svg id="tm"></svg></div><div class="note" id="tmnote"></div></div>
+      <div class="col" style="flex:1"><div id="closure"></div><h3>What to expect · earlier closures (core, all routes)</h3><div class="list" id="expect"></div></div>
+    </div>
+  </section>
+  <section id="s3"><h2><b>S3</b> Live alerts <em>· is it happening now, is the pipeline healthy?</em><span class="sp"></span><span id="s3chip"></span></h2>
+    <div class="body"><div class="col" style="flex:1">
+      <div class="cards" id="s3cards"></div>
+      <div class="chart"><svg id="bars"></svg></div>
+      <div class="list" id="incidents" style="flex:none;max-height:42%"></div>
+    </div></div>
+  </section>
+  <section id="s4"><h2><b>S4</b> Dispatch queue <em>· what do we handle first?</em></h2>
+    <div class="body">
+      <div class="col" style="flex:1"><h3>Queue</h3><div class="list" id="queue"></div></div>
+      <div class="col" style="flex:1.15" id="detail"></div>
+    </div>
+  </section>
+</main>
+<footer id="foot"></footer>
+<script>
+const D=/*__DATA__*/null;
+const F=D.facts,ST=D.stream,M=D.map,R=D.routes,CL=D.closure;
+const EMIT=F.emit_after_window_min;
+const S={now:485,playing:true,speed:1,route:"93",ack:false,view:"centre"};
+const $=id=>document.getElementById(id);
+const fmt=m=>{m=Math.floor(m+1e-6);return String(Math.floor(m/60)).padStart(2,"0")+":"+String(m%60).padStart(2,"0")};
+const dur=m=>{m=Math.max(0,Math.round(m));return Math.floor(m/60)+" h "+String(m%60).padStart(2,"0")};
+const n1=x=>(Math.round(x*10)/10).toLocaleString("en-US");
+const ratioCol=r=>r==null?"#5B6B85":r<0.25?"#F87171":r<0.6?"#FBBF24":r<0.85?"#9FB0C8":"#34D399";
+const finals=ST.filter(w=>w.base!=null).map(w=>w.base).sort((a,b)=>a-b);
+const BASE=finals.length?finals[Math.floor(finals.length/2)]:null;
+const firstAlert=ST.find(w=>w.alert===1);
+const warnWin=ST.find(w=>!w.alert&&BASE&&w.veh<0.9*BASE);
+const normal=ST.filter(w=>!w.alert&&(!warnWin||w.s<warnWin.s));
+const NMIN=Math.min(...normal.map(w=>w.veh)),NMAX=Math.max(...normal.map(w=>w.veh));
+const CORE=M.cells.filter(c=>c.z===1);
+
+function state(){
+  const em=ST.filter(w=>S.now>=w.e+EMIT);
+  const pend=ST.filter(w=>S.now>=w.e&&S.now<w.e+EMIT);
+  const last=em[em.length-1]||null;
+  const det=firstAlert?Math.round(firstAlert.e+EMIT):Infinity;
+  const inc=S.now>=det;
+  const alertsSoFar=em.filter(w=>w.alert).length;
+  const ongoing=inc&&last&&last.alert===1;
+  const warnOn=warnWin&&S.now>=warnWin.e+EMIT;
+  let k=-1;for(let i=0;i<M.slots.length;i++)if(M.slots[i]+10<=S.now)k=i;
+  const cov=i=>M.cityBase[i]>0?M.cityVeh[i]/M.cityBase[i]:0;
+  let g=k;while(g>=0&&cov(g)<0.6)g--;
+  return{em,pend,last,det,inc,alertsSoFar,ongoing,warnOn,k,g,stale:k>=0&&g!==k,cov:k>=0?cov(k):null};
+}
+
+function chips(st){
+  const a=[];
+  if(st.inc&&st.ongoing)a.push('<span class="chip crit">FEED DOWN</span>');
+  if(st.stale)a.push('<span class="chip stale">STALE</span>');
+  if(st.inc)a.push(`<span class="chip ${S.ack?'warn':'crit'}">1 CRITICAL${S.ack?' · ACK':''}</span>`);
+  else if(st.warnOn)a.push('<span class="chip warn">1 WARNING</span>');
+  if(!a.length)a.push('<span class="chip ok">ALL NORMAL</span>');
+  return a.join("");
+}
+
+function header(st){
+  $("clock").textContent=fmt(S.now);
+  $("live").className="chip live"+(S.playing?" on":"");
+  $("live").innerHTML="<i></i>LIVE"+(S.playing?"":" · PAUSED");
+  $("chips").innerHTML=chips(st);
+  $("play").textContent=S.playing?"❚❚":"▶";
+  $("seek").value=S.now;$("speed").value=S.speed;
+}
+
+function foot(st){
+  $("foot").innerHTML=`<div class="pipe"><span>Kafka</span>→<span>Spark Structured Streaming</span>→<span>Iceberg</span>→<span>Trino</span></div>
+  <div>trigger <b>${F.trigger_s} s</b></div><div>window <b>${F.window_min} min</b> / slide <b>${F.slide_min}</b></div>
+  <div>watermark <b>${F.watermark_min} min</b></div><div>alert latency <b>≈ ${Math.round(F.latency_min)} min</b></div>
+  <div>baseline <b>${F.baseline}</b></div><div class="sp"></div>
+  <div>last window final <b class="num">${st.last?fmt(st.last.s)+"–"+fmt(st.last.e):"—"}</b> · data age <b class="num">${st.last?Math.round(S.now-st.last.e)+" min":"—"}</b></div>`;
+}
+
+let mapBuilt=false,mapSlot=null;
+function buildMap(){
+  const svg=$("map");
+  let h=`<g id="cells">`;
+  M.cells.forEach((c,i)=>{h+=`<path id="c${i}" d="${c.d}" stroke="#0A1020" stroke-width="0.35"/>`});
+  h+=`</g><g>`;
+  M.zone.forEach(z=>{h+=`<path d="${z.d}" fill="none" stroke="#fff" stroke-width="1.4" stroke-dasharray="4 2.5" vector-effect="non-scaling-stroke"/>`});
+  h+=`</g>`;
+  svg.innerHTML=h;mapBuilt=true;setView(S.view);
+}
+function setView(v){
+  S.view=v;const vb=M.viewBox,zb=M.zoneBox;
+  let box=vb;
+  if(v==="zone")box=zb;
+  if(v==="centre"){const cx=zb[0]+zb[2]/2,cy=zb[1]+zb[3]/2,w=zb[2]*4.2,h=zb[3]*4.2;box=[cx-w/2,cy-h/2,w,h]}
+  $("map").setAttribute("viewBox",box.join(" "));
+  document.querySelectorAll(".seg button").forEach(b=>b.classList.toggle("on",b.dataset.v===v));
+}
+function cellStyle(c,i){
+  const b=c.b[i]/10,v=c.v[i];
+  if(b<0.5&&v===0)return["#131D33",1];
+  if(b>=2&&v<=0.25*b)return["#F87171",1];
+  if(v>=b+2&&v>=1.5*b)return["#FBBF24",1];
+  const t=Math.min(1,v/8);
+  return["#38BDF8",0.18+0.7*t];
+}
+function drawMap(st){
+  if(!mapBuilt)buildMap();
+  const i=st.g;
+  if(i!==mapSlot){
+    mapSlot=i;
+    M.cells.forEach((c,j)=>{const p=$("c"+j);if(i<0){p.setAttribute("fill","#131D33");p.setAttribute("fill-opacity",1);return}
+      const[f,o]=cellStyle(c,i);p.setAttribute("fill",f);p.setAttribute("fill-opacity",o)});
+  }
+  const cnt={red:0,amb:0};
+  if(i>=0)M.cells.forEach(c=>{const f=cellStyle(c,i)[0];if(f==="#F87171")cnt.red++;else if(f==="#FBBF24")cnt.amb++});
+  const slotTxt=i>=0?fmt(M.slots[i])+"–"+fmt(M.slots[i]+10):"—";
+  $("maptag").innerHTML=st.k<0?'<span class="chip paused">awaiting first 10-min slot</span>':
+    (st.stale?`<span class="chip stale">STALE · frozen at ${slotTxt}</span><span class="chip paused">latest slot ${fmt(M.slots[st.k])}: ${Math.round(st.cov*100)}% of usual coverage · no data ≠ no buses</span>`:`<span class="chip paused">slot ${slotTxt}</span>`);
+  $("legend").innerHTML=`<span><i style="background:#F87171"></i>empty vs usual (${cnt.red})</span><span><i style="background:#FBBF24"></i>busier than usual (${cnt.amb})</span><span><i style="background:#38BDF8"></i>as usual</span><span><i style="border:1.5px dashed #fff;background:none"></i>closure zone</span><span>H3 r9 cells · ${M.cells.length.toLocaleString()} · usual = ${F.baseline.split(",")[0]} avg</span>`;
+  $("s1chip").innerHTML=st.stale?'<span class="chip stale">STALE</span>':"";
+}
+
+function s1cards(st){
+  const l=st.last,i=st.g;
+  let zv=null,zb=null;
+  if(i>=0){zv=CORE.reduce((a,c)=>a+c.m[i],0);zb=CORE.reduce((a,c)=>a+c.bm[i],0)/10}
+  const left=CL.end_min-S.now;
+  const busCls=!l?"c-dim":l.alert?"c-red":(warnWin&&l.s>=warnWin.s?"c-amber":"c-blue");
+  $("s1cards").innerHTML=
+  `<div class="card ${l&&l.alert?'crit':''}"><div class="k">Buses reporting</div><div class="v num ${busCls}">${l?l.veh:"—"}</div><div class="s">usual ${NMIN}–${NMAX} · window ${l?fmt(l.s):"—"}</div></div>
+  <div class="card ${st.inc&&!S.ack?'crit':''}"><div class="k">Open incidents</div><div class="v num ${st.inc?'c-red':st.warnOn?'c-amber':'c-green'}">${st.inc?1:st.warnOn?1:0}</div><div class="s">${st.inc?(S.ack?"critical · acknowledged":"critical · new"):st.warnOn?"warning (proposed rule)":"none"}</div></div>
+  <div class="card"><div class="k">Active closure</div><div class="v num c-amber">${left>0?dur(left):"ended"}</div><div class="s">${fmt(CL.start_min)}–${fmt(CL.end_min)} left · PC08</div></div>
+  <div class="card"><div class="k">Moving in core cells</div><div class="v num ${zv!=null&&zb>2&&zv<=0.25*zb?'c-red':'c-blue'}">${zv==null?"—":zv}</div><div class="s">usual ${zb==null?"—":n1(zb)} bus·cell hits · ${M.nCore} cells${st.stale?" · frozen":""}</div></div>`;
+}
+
+function bars(svgId,from,to,st,opt){
+  const svg=$(svgId),W=Math.max(200,svg.clientWidth),H=Math.max(60,svg.clientHeight),pl=opt.pl,pr=10,pt=opt.pt,pb=18;
+  const ymax=Math.max(460,BASE||0);
+  const x=m=>pl+(m-from)/(to-from)*(W-pl-pr),y=v=>pt+(1-v/ymax)*(H-pt-pb);
+  const bw=Math.max(2,(x(from+5)-x(from))*0.78);
+  let h="";
+  for(let t=Math.ceil(from/30)*30;t<=to;t+=30){h+=`<line x1="${x(t)}" x2="${x(t)}" y1="${pt}" y2="${H-pb}" stroke="#1B2740"/><text x="${x(t)}" y="${H-5}" fill="#9FB0C8" font-size="${opt.fs}" text-anchor="${t>=to-10?'end':'middle'}">${fmt(t)}</text>`}
+  if(opt.axis){[0,200,400].forEach(v=>{h+=`<text x="${pl-6}" y="${y(v)+4}" fill="#5B6B85" font-size="${opt.fs}" text-anchor="end">${v}</text>`})}
+  if(BASE){h+=`<line x1="${pl}" x2="${W-pr}" y1="${y(BASE)}" y2="${y(BASE)}" stroke="#34D399" stroke-dasharray="6 4" stroke-width="1.2"/>${opt.labels?'':'<!--'}<text x="${W-pr-4}" y="${y(BASE)-5}" fill="#34D399" font-size="${opt.fs}" text-anchor="end">usual ≈ ${Math.round(BASE)} (30-day baseline)</text>${opt.labels?'':'-->'}`;
+    h+=`<line x1="${pl}" x2="${W-pr}" y1="${y(BASE*F.alert_ratio)}" y2="${y(BASE*F.alert_ratio)}" stroke="#F87171" stroke-dasharray="2 4" stroke-width="1"/>${opt.labels?'':'<!--'}<text x="${W-pr-4}" y="${y(BASE*F.alert_ratio)-4}" fill="#F87171" font-size="${opt.fs}" text-anchor="end">alert below ${Math.round(F.alert_ratio*100)}%</text>${opt.labels?'':'-->'}`}
+  ST.forEach(w=>{
+    if(w.s<from-5||w.s>to)return;
+    const fin=S.now>=w.e+EMIT,pen=!fin&&S.now>=w.e;
+    if(!fin&&!pen)return;
+    const col=w.alert?"#F87171":(warnWin&&w.s===warnWin.s)?"#FBBF24":"#38BDF8";
+    const hh=Math.max(2,y(0)-y(w.veh)),xx=x(w.s+2.5)-bw/2;
+    if(fin)h+=`<rect x="${xx}" y="${y(0)-hh}" width="${bw}" height="${hh}" fill="${col}" opacity="0.9"><title>${fmt(w.s)}–${fmt(w.e)} · ${w.veh} buses · ${w.msgs} msgs</title></rect>`;
+    else h+=`<rect x="${xx}" y="${y(0)-hh}" width="${bw}" height="${hh}" fill="none" stroke="${col}" stroke-dasharray="3 2" stroke-width="1.2"><title>pending until watermark passes</title></rect>`;
+    if(opt.labels&&fin&&(w.alert||(warnWin&&w.s===warnWin.s))&&(w===firstAlert||w===warnWin))h+=`<text x="${xx+bw/2}" y="${y(w.veh)-5}" fill="${col}" font-size="${opt.fs}" text-anchor="middle" font-weight="700">${w.veh}</text>`;
+  });
+  if(st.inc&&firstAlert&&opt.labels){const xa=x(firstAlert.s);h+=`<line x1="${xa}" x2="${xa}" y1="${pt}" y2="${H-pb}" stroke="#F87171" stroke-width="1"/><text x="${xa+4}" y="${pt+12}" fill="#F87171" font-size="${opt.fs}">signal loss since ${fmt(firstAlert.s)}</text>`}
+  const xn=x(Math.min(S.now,to));
+  h+=`<line x1="${xn}" x2="${xn}" y1="${pt-4}" y2="${H-pb}" stroke="#E6EDF7" stroke-width="1.5"/><text x="${xn-4}" y="${pt+2}" fill="#E6EDF7" font-size="${opt.fs}" text-anchor="end" font-weight="700">NOW ${fmt(S.now)}</text>`;
+  if(opt.title)h+=`<text x="${pl}" y="${pt-6}" fill="#9FB0C8" font-size="${opt.fs}">${opt.title}</text>`;
+  svg.setAttribute("viewBox",`0 0 ${W} ${H}`);svg.innerHTML=h;
+  svg.onclick=e=>{const r=svg.getBoundingClientRect(),m=from+((e.clientX-r.left)/r.width*W-pl)/(W-pl-pr)*(to-from);setNow(m,true)};
+}
+
+function s3(st){
+  const l=st.last;
+  const lr=l?l.msgs/600:null;
+  $("s3cards").innerHTML=
+  `<div class="card ${l&&l.alert?'crit':''}"><div class="k">Buses reporting</div><div class="v num ${!l?'c-dim':l.alert?'c-red':'c-blue'}">${l?l.veh:"—"}</div><div class="s">exact · HLL ${l?l.approx:"—"} · usual ${NMIN}–${NMAX}</div></div>
+  <div class="card"><div class="k">Kafka ingest</div><div class="v num ${lr!=null&&lr<1?'c-red':'c-green'}">${lr==null?"—":lr<10?lr.toFixed(2):Math.round(lr)}<span style="font-size:12px"> msg/s</span></div><div class="s">in last window · run avg ${F.msgs_per_s} · max lag ${F.max_lag_s} s</div></div>
+  <div class="card"><div class="k">Spark job</div><div class="v num c-green">${st.em.length}<span style="font-size:12px"> / ${F.windows_total}</span></div><div class="s">windows final · ${st.pend.length} pending · trigger ${F.trigger_s} s</div></div>
+  <div class="card ${st.inc?'crit':''}"><div class="k">Alert latency</div><div class="v num ${st.inc?'c-red':'c-dim'}">${st.inc?F.latency_min+"<span style='font-size:12px'> min</span>":"—"}</div><div class="s">${st.inc?"onset "+fmt(firstAlert.s)+" → alert "+fmt(st.det):"window "+F.window_min+" + watermark "+F.watermark_min+" + trigger"}</div></div>`;
+  let h="";
+  if(st.inc){const n=st.alertsSoFar;
+    h+=`<div class="inc crit"><div class="t"><span class="chip crit">CRITICAL</span>Fleet signal loss<span class="sp"></span><span class="chip ${S.ack?'ok':'crit'}">${S.ack?"ACKNOWLEDGED":"NEW"}</span></div>
+    <div class="d num">since ${fmt(firstAlert.s)} · detected ${fmt(st.det)} · ${st.ongoing?"ongoing":"cleared"} · ${n} alert window${n>1?"s":""} · last ${st.last.veh} of usual ≈ ${Math.round(BASE)} buses (ratio ${(st.last.veh/BASE).toFixed(4)})</div>
+    <div class="act" style="margin-top:5px"><button class="prim" data-act="ack">${S.ack?"Undo acknowledge":"Acknowledge"}</button></div></div>`}
+  if(st.warnOn)h+=`<div class="inc warn"><div class="t"><span class="chip warn">WARNING</span>Reporting dropping · ${warnWin.veh} buses (HLL ${warnWin.approx}) at ${fmt(warnWin.s)}<span class="sp"></span><span class="chip paused">PROPOSED RULE</span></div><div class="d">below 90% of usual · early-warning rule is a design proposal, not in the pipeline</div></div>`;
+  h+=`<div class="inc info"><div class="t"><span class="chip paused">INFO</span>Closure started ${fmt(CL.start_min)} · ${CL.name}</div><div class="d">fewer buses in the zone is expected until ${fmt(CL.end_min)}; see S2</div></div>`;
+  $("incidents").innerHTML=h;
+  bars("bars",415,660,st,{h:300,pl:34,pt:22,fs:11,axis:true,labels:true,title:"buses reporting per 10-min window (slide 5) · solid = final, dashed = pending (below watermark)"});
+  $("s3chip").innerHTML=st.inc&&st.ongoing?'<span class="chip crit">FEED DOWN</span>':"";
+}
+
+function s2(){
+  const svg=$("tm"),W=Math.max(200,svg.clientWidth),H=Math.max(120,svg.clientHeight);svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
+  const order=["A","B","Other","MULTI"],names={A:"Group A",B:"Group B",Other:"Other",MULTI:"Multi-route buses"};
+  const items=R.today;const tot=items.reduce((a,b)=>a+b.base,0);
+  let x=0,h="";const gap=4;
+  order.forEach(g=>{
+    const it=items.filter(r=>r.group===g).sort((a,b)=>b.base-a.base);if(!it.length)return;
+    const gs=it.reduce((a,b)=>a+b.base,0),gw=gs/tot*W;
+    let y=22;
+    if(gw>70)h+=`<text x="${x+6}" y="15" fill="#9FB0C8" font-size="12">${gw>150?names[g]:g==="MULTI"?"MULTI":g} · ${n1(gs)}</text>`;
+    it.forEach(r=>{
+      const rh=r.base/gs*(H-22);const ratio=r.base?r.veh/r.base:null;
+      const sel=r.route===S.route;
+      h+=`<g data-route="${r.route}" style="cursor:pointer"><rect x="${x+gap/2}" y="${y+gap/2}" width="${Math.max(1,gw-gap)}" height="${Math.max(1,rh-gap)}" rx="4" fill="${ratio<0.25?'#B91C1C':ratio<0.6?'#B45309':'#065F46'}" stroke="${sel?'#38BDF8':'#0A1020'}" stroke-width="${sel?3:1}"/>`;
+      if(rh>30&&gw>44){h+=`<text x="${x+12}" y="${y+26}" fill="#fff" font-size="${rh>70?22:15}" font-weight="700">${r.route==="MULTI"?"MULTI":r.route}</text>`;
+        h+=`<text x="${x+12}" y="${y+(rh>70?50:44)}" fill="#E6EDF7" font-size="13">${n1(r.base)} → ${n1(r.veh)}</text>`}
+      h+=`<title>${r.route}: usual ${r.base} → today ${r.veh}</title></g>`;
+      y+=rh;
+    });
+    x+=gw;
+  });
+  svg.innerHTML=h;
+  svg.querySelectorAll("g[data-route]").forEach(g=>g.onclick=()=>selectRoute(g.dataset.route));
+  $("tmnote").innerHTML=`area = usual buses in the core (median over baseline days, same time slots) · colour = share still there · red &lt;25% · amber &lt;60% · green ≥60% · batch result, 30 Apr`;
+  const today=R.events.find(e=>e.id==="main_0430");
+  $("closure").innerHTML=`<div class="inc warn"><div class="t"><span class="chip warn">ACTIVE CLOSURE</span>${CL.name}</div><div class="d">${fmt(CL.start_min)}–${fmt(CL.end_min)} · source ${CL.source} · ${M.nCore} core H3 cells, ${M.nZone} with edge · core today ${n1(today.base)} → ${n1(today.veh)} buses</div></div>`;
+  let t=`<table><tr><th>Day</th><th class="r">Usual</th><th class="r">That day</th><th class="r">Left</th></tr>`;
+  R.events.forEach(e=>{const r=e.base?e.veh/e.base:null,na=e.slots<8&&!e.control;
+    t+=`<tr${e.id==="main_0430"?' style="background:#1A2440"':''}><td>${e.label}${e.control?' <span class="c-green">(control)</span>':''}</td><td class="r num">${n1(e.base)}</td><td class="r num">${n1(e.veh)}</td><td class="r num" style="color:${na?'#5B6B85':ratioCol(r)}">${na?"not assessed":Math.round(r*100)+"%"}</td></tr>`});
+  $("expect").innerHTML=t+"</table>";
+}
+
+function s4(st){
+  const rs=R.today.filter(r=>r.route!=="MULTI").sort((a,b)=>b.base-a.base);
+  let h="",k=1;
+  if(st.inc)h+=`<div class="q" style="border-color:#F87171;background:#22101C"><span class="rk">${k++}</span><span class="nm c-red">FEED</span><span style="flex:1">Fleet signal loss · since ${fmt(firstAlert.s)}</span><span class="st ${S.ack?'ack':'new'}">${S.ack?"in progress":"new"}</span></div>`;
+  rs.forEach(r=>{const ratio=r.veh/r.base;
+    h+=`<div class="q ${r.route===S.route?'sel':''}" data-route="${r.route}"><span class="rk">${k++}</span><span class="nm">Route ${r.route}</span><span class="bar"><i style="width:${Math.min(100,r.base/18*100)}%;background:${ratioCol(ratio)}"></i></span><span class="num" style="width:62px;text-align:right">${n1(r.base)} → ${n1(r.veh)}</span><span class="st">${r.group==="Other"?"other":"group "+r.group}</span></div>`});
+  $("queue").innerHTML=h+`<div class="note">ranked by usual buses in the core; critical incidents first</div>`;
+  $("queue").querySelectorAll(".q[data-route]").forEach(q=>q.onclick=()=>selectRoute(q.dataset.route));
+  const r=R.today.find(x=>x.route===S.route)||rs[0];
+  const hist=(R.hist[r.route]||[]);
+  const mx=Math.max(1,...hist.map(x=>Math.max(x.base,x.veh)));
+  let svg=`<div style="display:flex;flex-direction:column;gap:3px">`;
+  R.events.forEach(e=>{const c=hist.find(x=>x.event===e.id&&x.variant==="core");
+    svg+=`<div style="display:flex;align-items:center;gap:8px;font-size:11.5px"><span style="width:150px;color:${e.id==="main_0430"?"#E6EDF7":"#9FB0C8"}">${e.label}</span>`;
+    if(!c||!c.base){svg+=`<span class="c-dim">no usual service in core</span></div>`;return}
+    svg+=`<span style="flex:1;position:relative;height:12px"><i style="position:absolute;left:0;top:0;bottom:0;width:${c.base/mx*100}%;border:1px solid #5B6B85"></i><i style="position:absolute;left:0;top:0;bottom:0;width:${c.veh/mx*100}%;background:${ratioCol(c.veh/c.base)}"></i></span><span class="num" style="width:112px">${n1(c.base)} → ${n1(c.veh)}${e.control?' <span class="c-green">ctl</span>':''}</span></div>`});
+  svg+="</div>";
+  const ce=r.edgeBase;
+  $("detail").innerHTML=`<h3>Route ${r.route} · history in the core (usual box → that day)</h3>${svg}
+  <h3>Diagnosis today</h3>
+  <div class="cards" style="grid-template-columns:1fr 1fr"><div class="card"><div class="k">Core only</div><div class="v num" style="color:${ratioCol(r.veh/r.base)}">${n1(r.veh)} / ${n1(r.base)}</div><div class="s">buses inside the ${M.nCore} core cells</div></div>
+  <div class="card"><div class="k">Core + edge</div><div class="v num" style="color:${ce?ratioCol(r.edgeVeh/ce):'#5B6B85'}">${ce?n1(r.edgeVeh)+" / "+n1(ce):"—"}</div><div class="s">${ce&&r.edgeVeh/ce>=0.6&&r.veh/r.base<0.25?"still running, detouring along the zone edge":"edge cells included"}</div></div></div>
+  <div class="act"><button class="prim" data-act="ack">${S.ack?"Acknowledged ✓":"Acknowledge"}</button><button data-act="na">Assign</button><button data-act="na">Add note</button></div>
+  <div class="note">Buttons are design only (no backend) — Acknowledge is shared across screens.</div>
+  <h3>Suggested response</h3><div class="blank">Left blank on purpose: detour plans and stop changes are not in this dataset.</div>`;
+}
+
+function render(){
+  const st=state();
+  header(st);foot(st);drawMap(st);s1cards(st);
+  bars("rail",S.now-120,S.now,st,{h:86,pl:6,pt:16,fs:11,axis:false,labels:false,title:"last 2 h · buses reporting per window · click to rewind"});
+  s3(st);s4(st);
+}
+
+const ch=("BroadcastChannel" in window)?new BroadcastChannel("b18-dispatch"):null;
+let driver=true;
+function send(){if(ch)ch.postMessage({type:"state",s:{now:S.now,playing:S.playing,speed:S.speed,route:S.route,ack:S.ack}})}
+if(ch){ch.onmessage=e=>{const m=e.data;
+  if(m.type==="hello"){if(driver)send();return}
+  if(m.type==="state"){driver=false;const rt=m.s.route!==S.route;Object.assign(S,m.s);if(rt)s2();render()}};
+  ch.postMessage({type:"hello"})}
+function act(){driver=true;send()}
+function setNow(m,user){S.now=Math.max(420,Math.min(660,m));if(user){act()}render()}
+function selectRoute(r){S.route=r;act();s2();render()}
+document.addEventListener("click",e=>{const b=e.target.closest("[data-act]");if(!b)return;if(b.dataset.act==="ack"){S.ack=!S.ack;act();render()}else{b.textContent="design only";setTimeout(render,900)}});
+$("play").onclick=()=>{S.playing=!S.playing;act();render()};
+$("back").onclick=()=>setNow(S.now-5,true);
+$("fwd").onclick=()=>setNow(S.now+5,true);
+$("speed").onchange=e=>{S.speed=+e.target.value;act()};
+$("seek").oninput=e=>setNow(+e.target.value,true);
+document.querySelectorAll(".seg button").forEach(b=>b.onclick=()=>setView(b.dataset.v));
+document.addEventListener("keydown",e=>{if(e.code==="Space"){e.preventDefault();$("play").click()}if(e.code==="ArrowLeft")setNow(S.now-5,true);if(e.code==="ArrowRight")setNow(S.now+5,true)});
+
+function route(){
+  const h=location.hash.replace("#","").split("&");
+  const sc=h.find(x=>/^s[1-4]$/.test(x));
+  document.body.classList.toggle("single",!!sc);
+  document.querySelectorAll("section").forEach(s=>s.classList.toggle("show",s.id===sc));
+  const t=h.find(x=>/^t=\d{4}$/.test(x));if(t){const v=t.slice(2);S.now=+v.slice(0,2)*60+ +v.slice(2)}
+  if(h.includes("paused"))S.playing=false;
+  if(sc)document.title=document.title.replace(/^(S\d · )?/,sc.toUpperCase()+" · ");
+}
+window.addEventListener("hashchange",()=>{route();render()});
+route();s2();render();
+window.addEventListener("resize",()=>{s2();render()});
+let lastT=performance.now(),acc=0,beat=0;
+function loop(t){const dt=(t-lastT)/1000;lastT=t;
+  if(S.playing){S.now+=dt*S.speed;if(S.now>=660){S.now=660;S.playing=false}acc+=dt;beat+=dt;
+    if(acc>=0.25){acc=0;render()}if(beat>=1){beat=0;if(driver)send()}}
+  requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
